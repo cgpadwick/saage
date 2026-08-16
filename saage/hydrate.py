@@ -54,6 +54,9 @@ def make_provider(spec: dict, require_key: bool = True):
     raise it for slow local servers whose long thinking turns outlive the
     SDK default (600s), e.g. `{ type: local, ..., request_timeout: 3600 }`.
 
+    For anthropic, an optional `max_tokens:` key caps response length
+    (default 16384).
+
     With `require_key` (the default), a provider whose API-key env var is
     unset fails here with a message naming the var, instead of a 401 deep in
     the first model call. Pass require_key=False when the provider will never
@@ -92,6 +95,9 @@ def make_provider(spec: dict, require_key: bool = True):
     # _sdk_client_kwargs for the retry interaction.
     rt = spec.get("request_timeout")
     if t == "anthropic":
+        if spec.get("max_tokens"):
+            return AnthropicProvider(model, max_tokens=int(spec["max_tokens"]),
+                                     retry_policy=rp, request_timeout=rt)
         return AnthropicProvider(model, retry_policy=rp, request_timeout=rt)
     if t == "openai":
         return OpenAIProvider(model, retry_policy=rp, request_timeout=rt)

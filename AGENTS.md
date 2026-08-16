@@ -87,7 +87,9 @@ workflow:                      # required: an ordered list of steps
   `request_timeout` (cap in seconds on a single model call — raise for slow
   `local` servers whose thinking turns outlive the SDK default of 600s; the
   cap is per retry attempt, so a hung server can cost up to
-  `retry.max_attempts x request_timeout`). CLI
+  `retry.max_attempts x request_timeout`); for `anthropic`, optional
+  `max_tokens:` caps response length (default 16384 — big enough that an agent
+  can emit a multi-page file in a single tool call). CLI
   `--provider/--model/--base-url/--request-timeout` beats both at run time.
 - `workspace`, `venv`, `flow_dir`, and `python` are auto-seeded into the shared
   store, so `{{ workspace }}` / `{{ flow_dir }}` / `{{ venv }}` / `{{ python }}`

@@ -199,7 +199,7 @@ def _sdk_client_kwargs(request_timeout: "float | None", sdk) -> dict:
 # Anthropic
 # --------------------------------------------------------------------------- #
 class AnthropicProvider:
-    def __init__(self, model: str, max_tokens: int = 4096,
+    def __init__(self, model: str, max_tokens: int = 16384,
                  retry_policy: RetryPolicy | None = None,
                  request_timeout: float | None = None):
         import anthropic  # lazy: only needed when actually used
