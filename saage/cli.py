@@ -49,6 +49,9 @@ def _build_parser() -> argparse.ArgumentParser:
                      metavar="SECONDS",
                      help="override the provider request_timeout (cap on a "
                           "single model call, per retry attempt)")
+    run.add_argument("--api", choices=["chat", "responses"],
+                     help="override the OpenAI-compatible wire API (chat = "
+                          "/chat/completions, responses = /responses)")
     run.add_argument("--config", metavar="engine.yaml",
                      help="engine config YAML tuning the run_command safety policy "
                           "(default: the built-in denylist)")
@@ -434,7 +437,7 @@ def _main(argv: list[str] | None = None) -> int:
     log = logging.getLogger("saage")
 
     overrides = {"type": args.provider, "model": args.model,
-                 "base_url": args.base_url,
+                 "base_url": args.base_url, "api": args.api,
                  "request_timeout": args.request_timeout}
     run_id = args.run_id or os.environ.get("SAAGE_RUN_ID") or ckpt.new_run_id()
 

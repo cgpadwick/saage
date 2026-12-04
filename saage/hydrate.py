@@ -55,7 +55,8 @@ def make_provider(spec: dict, require_key: bool = True):
     SDK default (600s), e.g. `{ type: local, ..., request_timeout: 3600 }`.
 
     For anthropic, an optional `max_tokens:` key caps response length
-    (default 16384).
+    (default 16384). For the OpenAI-compatible types, an optional `api:` key
+    selects the wire API: `chat` (default) or `responses`.
 
     With `require_key` (the default), a provider whose API-key env var is
     unset fails here with a message naming the var, instead of a 401 deep in
@@ -95,30 +96,36 @@ def make_provider(spec: dict, require_key: bool = True):
     # _sdk_client_kwargs for the retry interaction.
     rt = spec.get("request_timeout")
     if t == "anthropic":
+        if spec.get("api"):
+            raise ValueError(
+                "provider.api is only valid on OpenAI-compatible provider types "
+                "(openai|openrouter|nvidia|local), not 'anthropic'")
         if spec.get("max_tokens"):
             return AnthropicProvider(model, max_tokens=int(spec["max_tokens"]),
                                      retry_policy=rp, request_timeout=rt)
         return AnthropicProvider(model, retry_policy=rp, request_timeout=rt)
+    api = spec.get("api", "chat")
     if t == "openai":
-        return OpenAIProvider(model, retry_policy=rp, request_timeout=rt)
+        return OpenAIProvider(model, api=api, retry_policy=rp,
+                              request_timeout=rt)
     if t == "openrouter":
         return OpenAIProvider(model, base_url="https://openrouter.ai/api/v1",
-                              api_key_env="OPENROUTER_API_KEY", retry_policy=rp,
-                              request_timeout=rt)
+                              api_key_env="OPENROUTER_API_KEY", api=api,
+                              retry_policy=rp, request_timeout=rt)
     if t == "nvidia":
         # NVIDIA's hosted models (build.nvidia.com) speak the OpenAI wire format
         # over integrate.api.nvidia.com; base_url/api_key_env stay overridable.
         return OpenAIProvider(
             model,
             base_url=spec.get("base_url", "https://integrate.api.nvidia.com/v1"),
-            api_key_env=spec.get("api_key_env", "NVIDIA_API_KEY"), retry_policy=rp,
-            request_timeout=rt)
+            api_key_env=spec.get("api_key_env", "NVIDIA_API_KEY"), api=api,
+            retry_policy=rp, request_timeout=rt)
     if t == "local":
         return OpenAIProvider(
             model,
             base_url=spec.get("base_url", "http://localhost:11434/v1"),
-            api_key_env=spec.get("api_key_env", "LOCAL_API_KEY"), retry_policy=rp,
-            request_timeout=rt)
+            api_key_env=spec.get("api_key_env", "LOCAL_API_KEY"), api=api,
+            retry_policy=rp, request_timeout=rt)
     raise ValueError(f"unknown provider type: {t!r}")
 
 

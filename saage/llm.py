@@ -5,8 +5,13 @@ any vendor. Each provider translates that neutral format to its own API.
 
 Neutral history items the loop appends:
     {"role": "user",      "text": str}
-    {"role": "assistant", "text": str, "tool_calls": [ToolCall, ...]}
+    {"role": "assistant", "text": str, "tool_calls": [ToolCall, ...],
+                          "provider_items": [dict, ...]}   # optional, see below
     {"role": "tool",      "results": [(call_id, output_str), ...]}
+
+`provider_items` carries opaque provider-side state (e.g. Responses API
+reasoning items) from one turn to the next; only the provider that produced
+them reads them back, and only when non-empty.
 """
 from __future__ import annotations
 
@@ -47,6 +52,11 @@ class ToolCall:
 class LLMResponse:
     text: str
     tool_calls: list[ToolCall] = field(default_factory=list)
+    # Opaque provider state to replay verbatim on the next turn — currently the
+    # Responses API's reasoning items, which must round-trip in `input` for the
+    # model to continue a reasoning chain with store=false. JSON-serializable
+    # dicts only; empty for every other provider.
+    provider_items: list[dict] = field(default_factory=list)
 
 
 class EmptyResponseError(RuntimeError):
@@ -255,9 +265,13 @@ class AnthropicProvider:
 class OpenAIProvider:
     def __init__(self, model: str, base_url: str | None = None,
                  api_key_env: str = "OPENAI_API_KEY",
+                 api: str = "chat",
                  retry_policy: RetryPolicy | None = None,
                  request_timeout: float | None = None):
         import openai  # lazy
+        if api not in ("chat", "responses"):
+            raise ValueError(
+                f"OpenAIProvider api must be 'chat' or 'responses', got {api!r}")
         # timeout/retry wiring: see _sdk_client_kwargs. request_timeout
         # matters for `local` servers: a 27B on consumer hardware can
         # legitimately think for >10 min (the SDK default read as a hang).
@@ -271,6 +285,10 @@ class OpenAIProvider:
         # contract, not the (unpinned) openai client's internals.
         self.base_url = base_url
         self.api_key_env = api_key_env
+        # "chat" = /chat/completions (universal); "responses" = /responses —
+        # required by some hosted models (e.g. gpt-6-astra via the Deere
+        # gateway) that accept function tools only on the Responses API.
+        self.api = api
         self.retry_policy = retry_policy or RetryPolicy()
 
     def _tools(self, tools: list[Tool]) -> list[dict]:
@@ -296,7 +314,74 @@ class OpenAIProvider:
                     out.append({"role": "tool", "tool_call_id": cid, "content": o})
         return out
 
+    # ---- Responses API (/responses) -------------------------------------- #
+    def _responses_tools(self, tools: list[Tool]) -> list[dict]:
+        # Responses flattens the chat {"type":"function","function":{...}} shape.
+        return [{"type": "function", "name": t.name,
+                 "description": t.description,
+                 "parameters": t.parameters} for t in tools]
+
+    def _responses_input(self, messages: list[dict]) -> list[dict]:
+        """Map the neutral history to Responses `input` items. The system prompt
+        is NOT in here — it goes to `instructions` instead. Replayed reasoning
+        items must precede the assistant content that produced them, matching
+        the order the model emitted."""
+        out = []
+        for m in messages:
+            if m["role"] == "user":
+                out.append({"role": "user", "content": m["text"]})
+            elif m["role"] == "assistant":
+                out.extend(it for it in m.get("provider_items", [])
+                           if it.get("type") == "reasoning")
+                if m["text"]:
+                    out.append({"role": "assistant", "content": m["text"]})
+                for c in m["tool_calls"]:
+                    out.append({"type": "function_call", "call_id": c.id,
+                                "name": c.name,
+                                "arguments": json.dumps(c.args)})
+            else:  # tool results
+                for cid, o in m["results"]:
+                    out.append({"type": "function_call_output",
+                                "call_id": cid, "output": o})
+        return out
+
+    def _complete_responses(self, system, messages, tools):
+        def _do():
+            kw = {"model": self.model, "instructions": system or "",
+                  "input": self._responses_input(messages), "store": False,
+                  # reasoning chains survive across turns only via encrypted
+                  # content replayed in input (we never store responses).
+                  "include": ["reasoning.encrypted_content"]}
+            if tools:
+                kw["tools"] = self._responses_tools(tools)
+            r = self.client.responses.create(**kw)
+            # Same 200-with-error-body hazard as chat — raise inside the
+            # retried call so call_with_retry backs off.
+            if not getattr(r, "output", None):
+                raise EmptyResponseError(
+                    f"no output in response: {getattr(r, 'error', None) or r!r}")
+            return r
+        r = call_with_retry(_do, policy=self.retry_policy,
+                            what="openai.responses.create")
+        # Responses usage uses input_/output_tokens — TokenUsage.add reads both
+        # OpenAI and Anthropic field names.
+        USAGE.add(getattr(r, "usage", None), self.model)
+        texts, calls, items = [], [], []
+        for item in r.output:
+            if item.type == "message":
+                texts.extend(p.text for p in item.content
+                             if p.type == "output_text")
+            elif item.type == "function_call":
+                calls.append(ToolCall(item.call_id, item.name,
+                                      _parse_tool_args(item.arguments)))
+            elif item.type == "reasoning":
+                items.append(item.model_dump(exclude_none=True))
+        return LLMResponse("".join(texts), calls, items)
+
     def complete(self, system, messages, tools):
+        if self.api == "responses":
+            return self._complete_responses(system, messages, tools)
+
         def _do():
             r = self.client.chat.completions.create(
                 model=self.model, messages=self._messages(system, messages),
