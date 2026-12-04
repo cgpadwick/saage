@@ -38,6 +38,9 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--provider", help="override the flow's provider type")
     run.add_argument("--model", help="override the model")
     run.add_argument("--base-url", dest="base_url", help="override the provider base URL")
+    run.add_argument("--api", choices=["chat", "responses"],
+                     help="override the OpenAI-compatible wire API (chat = "
+                          "/chat/completions, responses = /responses)")
     run.add_argument("--config", metavar="engine.yaml",
                      help="engine config YAML tuning the run_command safety policy "
                           "(default: the built-in denylist)")
@@ -249,7 +252,8 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging(args.verbose, args.quiet)
     log = logging.getLogger("saage")
 
-    overrides = {"type": args.provider, "model": args.model, "base_url": args.base_url}
+    overrides = {"type": args.provider, "model": args.model,
+                 "base_url": args.base_url, "api": args.api}
     run_id = args.run_id or os.environ.get("SAAGE_RUN_ID") or ckpt.new_run_id()
 
     existing = ckpt.Checkpoint(run_id)

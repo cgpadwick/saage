@@ -39,33 +39,42 @@ def make_provider(spec: dict):
     An optional `retry:` sub-block tunes the transient-failure backoff, e.g.
     `provider: { type: anthropic, model: ..., retry: { max_attempts: 8 } }`.
     For anthropic, an optional `max_tokens:` key caps response length
-    (default 16384).
+    (default 16384). For the OpenAI-compatible types, an optional `api:` key
+    selects the wire API: `chat` (default) or `responses`.
     """
     t = spec["type"]
     model = spec["model"]
     rp = RetryPolicy(**spec["retry"]) if spec.get("retry") else None
     if t == "anthropic":
+        if spec.get("api"):
+            raise ValueError(
+                "provider.api is only valid on OpenAI-compatible provider types "
+                "(openai|openrouter|nvidia|local), not 'anthropic'")
         if spec.get("max_tokens"):
             return AnthropicProvider(model, max_tokens=int(spec["max_tokens"]),
                                      retry_policy=rp)
         return AnthropicProvider(model, retry_policy=rp)
+    api = spec.get("api", "chat")
     if t == "openai":
-        return OpenAIProvider(model, retry_policy=rp)
+        return OpenAIProvider(model, api=api, retry_policy=rp)
     if t == "openrouter":
         return OpenAIProvider(model, base_url="https://openrouter.ai/api/v1",
-                              api_key_env="OPENROUTER_API_KEY", retry_policy=rp)
+                              api_key_env="OPENROUTER_API_KEY", api=api,
+                              retry_policy=rp)
     if t == "nvidia":
         # NVIDIA's hosted models (build.nvidia.com) speak the OpenAI wire format
         # over integrate.api.nvidia.com; base_url/api_key_env stay overridable.
         return OpenAIProvider(
             model,
             base_url=spec.get("base_url", "https://integrate.api.nvidia.com/v1"),
-            api_key_env=spec.get("api_key_env", "NVIDIA_API_KEY"), retry_policy=rp)
+            api_key_env=spec.get("api_key_env", "NVIDIA_API_KEY"), api=api,
+            retry_policy=rp)
     if t == "local":
         return OpenAIProvider(
             model,
             base_url=spec.get("base_url", "http://localhost:11434/v1"),
-            api_key_env=spec.get("api_key_env", "LOCAL_API_KEY"), retry_policy=rp)
+            api_key_env=spec.get("api_key_env", "LOCAL_API_KEY"), api=api,
+            retry_policy=rp)
     raise ValueError(f"unknown provider type: {t!r}")
 
 

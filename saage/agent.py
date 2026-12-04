@@ -54,8 +54,14 @@ def run_agent(provider: LLMProvider, system: str, task: str,
         with Spinner():                           # animated only on a real TTY
             resp = provider.complete(system, messages, tools)
         last_text = resp.text
-        messages.append({"role": "assistant", "text": resp.text,
-                         "tool_calls": resp.tool_calls})
+        turn = {"role": "assistant", "text": resp.text,
+                "tool_calls": resp.tool_calls}
+        # Opaque provider state (Responses API reasoning items) — only stored
+        # when the provider emitted any, keeping history byte-identical for
+        # anthropic/chat providers.
+        if resp.provider_items:
+            turn["provider_items"] = resp.provider_items
+        messages.append(turn)
         if not resp.tool_calls:          # model produced a final answer
             return last_text
         results = []

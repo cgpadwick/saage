@@ -55,8 +55,12 @@ workflow:                      # required: an ordered list of steps
 - `provider.type` ∈ `anthropic | openai | openrouter | nvidia | local`; optional
   `retry: { max_attempts, base_delay }` sub-block. For `anthropic`, optional
   `max_tokens:` caps response length (default 16384 — big enough that an agent
-  can emit a multi-page file in a single tool call). Override at run time with
-  `--provider/--model/--base-url`.
+  can emit a multi-page file in a single tool call). For the OpenAI-compatible
+  types, optional `api:` selects the wire API: `chat` (the default, right for
+  generic OpenAI-compatible servers) or `responses` — use `responses` for
+  OpenAI models behind a Responses-capable endpoint such as the Deere gateway,
+  which accepts function tools for gpt-6-astra only on `/responses`. Override
+  at run time with `--provider/--model/--base-url/--api`.
 - `workspace`, `venv`, `flow_dir`, and `python` are auto-seeded into the shared
   store, so `{{ workspace }}` / `{{ flow_dir }}` / `{{ venv }}` / `{{ python }}`
   are available in templates. `python` is the interpreter launcher for helper
@@ -257,7 +261,7 @@ lists it in `tools:`).
 ```bash
 saage run flows/<name>/flow.yaml \
   [--workspace DIR] [--venv DIR] \
-  [--provider openrouter --model "..."] [--base-url URL] \
+  [--provider openrouter --model "..."] [--base-url URL] [--api chat|responses] \
   [--config engine.yaml] \              # tune the run_command safety policy
   [--set key=value ...]                 # seed/override shared values (JSON-parsed)
 ```
