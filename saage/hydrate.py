@@ -267,9 +267,16 @@ def build_flow(flow_yaml, provider=None, provider_overrides: dict | None = None,
         if not pspec:
             from .settings import default_provider
             pspec = default_provider() or {}
-        for k, v in (provider_overrides or {}).items():
-            if v is not None:
-                pspec[k] = v
+        prev_type = pspec.get("type")
+        overrides = {k: v for k, v in (provider_overrides or {}).items()
+                     if v is not None}
+        pspec.update(overrides)
+        # a provider-type switch must not inherit keys meant for the old
+        # type: {type: local, api: responses} + --provider anthropic would
+        # keep `api` and get rejected by make_provider. An `api` supplied
+        # BY the override (or the same type kept) is left to make_provider.
+        if "api" not in overrides and pspec.get("type") != prev_type:
+            pspec.pop("api", None)
         needs_llm = _needs_llm(spec["workflow"])
         if not pspec.get("type") or (not pspec.get("model")
                                      and pspec["type"] != "host"):

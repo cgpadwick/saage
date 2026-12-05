@@ -317,9 +317,11 @@ class OpenAIProvider:
     # ---- Responses API (/responses) -------------------------------------- #
     def _responses_tools(self, tools: list[Tool]) -> list[dict]:
         # Responses flattens the chat {"type":"function","function":{...}} shape.
+        # strict defaults to TRUE on Responses (unlike chat) — without this an
+        # optional arg like run_command.timeout becomes required in the schema.
         return [{"type": "function", "name": t.name,
                  "description": t.description,
-                 "parameters": t.parameters} for t in tools]
+                 "parameters": t.parameters, "strict": False} for t in tools]
 
     def _responses_input(self, messages: list[dict]) -> list[dict]:
         """Map the neutral history to Responses `input` items. The system prompt
@@ -331,14 +333,21 @@ class OpenAIProvider:
             if m["role"] == "user":
                 out.append({"role": "user", "content": m["text"]})
             elif m["role"] == "assistant":
-                out.extend(it for it in m.get("provider_items", [])
-                           if it.get("type") == "reasoning")
-                if m["text"]:
-                    out.append({"role": "assistant", "content": m["text"]})
-                for c in m["tool_calls"]:
-                    out.append({"type": "function_call", "call_id": c.id,
-                                "name": c.name,
-                                "arguments": json.dumps(c.args)})
+                if m.get("provider_items"):
+                    # verbatim replay keeps the model's own ordering —
+                    # [reasoning, call, reasoning, call] is unrecoverable
+                    # from the split text/tool_calls fields.
+                    out.extend(m["provider_items"])
+                else:
+                    # turns written by another provider (or older history)
+                    # have no items — rebuild in the canonical order.
+                    if m["text"]:
+                        out.append({"role": "assistant",
+                                    "content": m["text"]})
+                    for c in m["tool_calls"]:
+                        out.append({"type": "function_call", "call_id": c.id,
+                                    "name": c.name,
+                                    "arguments": json.dumps(c.args)})
             else:  # tool results
                 for cid, o in m["results"]:
                     out.append({"type": "function_call_output",
@@ -360,23 +369,32 @@ class OpenAIProvider:
             if not getattr(r, "output", None):
                 raise EmptyResponseError(
                     f"no output in response: {getattr(r, 'error', None) or r!r}")
-            return r
-        r = call_with_retry(_do, policy=self.retry_policy,
-                            what="openai.responses.create")
+            texts, calls = [], []
+            for item in r.output:
+                if item.type == "message":
+                    texts.extend(p.text for p in item.content
+                                 if p.type == "output_text")
+                elif item.type == "function_call":
+                    calls.append(ToolCall(item.call_id, item.name,
+                                          _parse_tool_args(item.arguments)))
+            # output can be non-empty yet carry nothing the agent can use —
+            # a lone reasoning item or an empty/whitespace-only message would
+            # end the step with "". Same proxy failure as no output: retry.
+            if not "".join(texts).strip() and not calls:
+                raise EmptyResponseError(
+                    "output had no usable content: "
+                    f"{[getattr(i, 'type', '?') for i in r.output]}")
+            return r, "".join(texts), calls
+        r, text, calls = call_with_retry(
+            _do, policy=self.retry_policy, what="openai.responses.create")
         # Responses usage uses input_/output_tokens — TokenUsage.add reads both
         # OpenAI and Anthropic field names.
         USAGE.add(getattr(r, "usage", None), self.model)
-        texts, calls, items = [], [], []
-        for item in r.output:
-            if item.type == "message":
-                texts.extend(p.text for p in item.content
-                             if p.type == "output_text")
-            elif item.type == "function_call":
-                calls.append(ToolCall(item.call_id, item.name,
-                                      _parse_tool_args(item.arguments)))
-            elif item.type == "reasoning":
-                items.append(item.model_dump(exclude_none=True))
-        return LLMResponse("".join(texts), calls, items)
+        # EVERY output item goes into provider_items, in order, for verbatim
+        # replay next turn — reasoning chains, function calls and the message
+        # keep the sequence the model emitted.
+        items = [_item_dict(item) for item in r.output]
+        return LLMResponse(text, calls, items)
 
     def complete(self, system, messages, tools):
         if self.api == "responses":
@@ -408,6 +426,23 @@ class OpenAIProvider:
         calls = [ToolCall(tc.id, tc.function.name, _parse_tool_args(tc.function.arguments))
                  for tc in (m.tool_calls or [])]
         return LLMResponse(m.content or "", calls)
+
+
+def _item_dict(item) -> dict:
+    """Dump one Responses output item to a plain JSON-safe dict for verbatim
+    replay next turn. SDK objects expose model_dump; the recursive vars()
+    fallback yields the same shape for test doubles."""
+    if hasattr(item, "model_dump"):
+        return item.model_dump(exclude_none=True)
+    def plain(v):
+        if isinstance(v, dict):
+            return {k: plain(x) for k, x in v.items() if x is not None}
+        if isinstance(v, (list, tuple)):
+            return [plain(x) for x in v]
+        if hasattr(v, "__dict__"):
+            return plain(vars(v))
+        return v
+    return plain(vars(item))
 
 
 def _parse_tool_args(raw: str | None) -> dict:

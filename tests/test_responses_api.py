@@ -108,7 +108,8 @@ def test_request_shape():
     assert kw["include"] == ["reasoning.encrypted_content"]
     assert kw["tools"] == [{"type": "function", "name": "ping",
                             "description": "Ping.",
-                            "parameters": {"type": "object"}}]
+                            "parameters": {"type": "object"},
+                            "strict": False}]   # Responses defaults strict
 
 
 def test_tools_key_omitted_when_empty():
@@ -118,32 +119,56 @@ def test_tools_key_omitted_when_empty():
 
 
 def test_input_mapping_full_history():
+    items = [_reasoning_item("rs_9").model_dump(),
+             {"type": "function_call", "call_id": "call_1", "name": "read",
+              "arguments": "{\"p\": \"a\"}"}]
     history = [
         {"role": "user", "text": "task"},
         {"role": "assistant", "text": "on it",
          "tool_calls": [ToolCall("call_1", "read", {"p": "a"})],
-         "provider_items": [_reasoning_item("rs_9").model_dump(),
-                            {"type": "other", "x": 1}]},
+         "provider_items": items},
         {"role": "tool", "results": [("call_1", "content-a"),
                                      ("call_2", "content-b")]},
+        # a turn WITHOUT provider_items (e.g. from another provider) is
+        # rebuilt from text + tool_calls instead
+        {"role": "assistant", "text": "checking",
+         "tool_calls": [ToolCall("call_9", "peek", {"q": 2})]},
         {"role": "assistant", "text": "", "tool_calls": []},
     ]
     fake = _provider([SimpleNamespace(output=[_msg_item("done")])])
     fake.complete("sys", history, [])
     assert fake.client.responses.calls[0]["input"] == [
         {"role": "user", "content": "task"},
-        # reasoning items replayed first, non-reasoning provider_items dropped
-        {"type": "reasoning", "id": "rs_9", "summary": [],
-         "encrypted_content": "encrypted-blob"},
-        {"role": "assistant", "content": "on it"},
-        {"type": "function_call", "call_id": "call_1", "name": "read",
-         "arguments": json.dumps({"p": "a"})},
+        # provider_items replay verbatim, in order — nothing is rebuilt
+        *items,
         {"type": "function_call_output", "call_id": "call_1",
          "output": "content-a"},
         {"type": "function_call_output", "call_id": "call_2",
          "output": "content-b"},
+        # no-items turn rebuilt: text then function_call
+        {"role": "assistant", "content": "checking"},
+        {"type": "function_call", "call_id": "call_9", "name": "peek",
+         "arguments": json.dumps({"q": 2})},
         # assistant turn with empty text and no calls contributes nothing
     ]
+
+
+def test_replay_preserves_model_order():
+    """Interleaved [reasoning, call, reasoning, call] replays verbatim —
+    splitting into reasoning-first + text + calls would lose the order."""
+    items = [_reasoning_item("rs_A").model_dump(),
+             {"type": "function_call", "call_id": "c1", "name": "a",
+              "arguments": "{}"},
+             _reasoning_item("rs_B").model_dump(),
+             {"type": "function_call", "call_id": "c2", "name": "b",
+              "arguments": "{}"}]
+    history = [{"role": "assistant", "text": "",
+                "tool_calls": [ToolCall("c1", "a", {}),
+                               ToolCall("c2", "b", {})],
+                "provider_items": items}]
+    fake = _provider([SimpleNamespace(output=[_msg_item("done")])])
+    fake.complete("s", history, [])
+    assert fake.client.responses.calls[0]["input"] == items
 
 
 # --------------------------------------------------------------------------- #
@@ -159,9 +184,13 @@ def test_parse_text_tool_call_and_reasoning():
     assert resp.text == "done!"
     assert resp.tool_calls == [ToolCall("call_9", "write",
                                         {"path": "f", "content": "x"})]
-    assert resp.provider_items == [{"type": "reasoning", "id": "rs_1",
-                                    "summary": [],
-                                    "encrypted_content": "encrypted-blob"}]
+    assert resp.provider_items == [
+        {"type": "reasoning", "id": "rs_1", "summary": [],
+         "encrypted_content": "encrypted-blob"},
+        {"type": "function_call", "call_id": "call_9", "name": "write",
+         "arguments": '{"path": "f", "content": "x"}'},
+        {"type": "message",
+         "content": [{"type": "output_text", "text": "done!"}]}]
 
 
 def test_malformed_tool_arguments_do_not_crash():
@@ -181,6 +210,28 @@ def test_empty_output_retried_then_succeeds():
 
 def test_empty_output_exhaustion_raises():
     fake = _provider([SimpleNamespace(output=None)] * 3)
+    with pytest.raises(EmptyResponseError):
+        fake.complete("s", [{"role": "user", "text": "t"}], [])
+
+
+def test_contentless_output_retried_then_succeeds():
+    """A lone reasoning item (or empty message) is a valid-but-useless
+    response — retried like an empty output."""
+    good = SimpleNamespace(output=[_msg_item("ok")])
+    fake = _provider([
+        SimpleNamespace(output=[_reasoning_item("rs_1")]),
+        SimpleNamespace(output=[SimpleNamespace(
+            type="message",
+            content=[SimpleNamespace(type="output_text", text="")])]),
+        good])
+    resp = fake.complete("s", [{"role": "user", "text": "t"}], [])
+    assert resp.text == "ok"
+    assert len(fake.client.responses.calls) == 3
+
+
+def test_contentless_output_exhaustion_raises():
+    fake = _provider(
+        [SimpleNamespace(output=[_reasoning_item("rs_1")])] * 3)
     with pytest.raises(EmptyResponseError):
         fake.complete("s", [{"role": "user", "text": "t"}], [])
 
@@ -223,17 +274,12 @@ def test_reasoning_replayed_on_second_turn():
 def test_empty_provider_items_not_stored_in_history():
     """agent.py must not add provider_items when the provider emitted none —
     keeps history byte-identical for chat/anthropic providers."""
-    prov = _provider([SimpleNamespace(output=[_msg_item("done")])])
-    captured = {}
-
-    orig = prov.complete
-
     def spy(system, messages, tools):
         captured["messages"] = messages
-        return orig(system, messages, tools)
+        return LLMResponse("done", [], [])
 
-    prov2 = SimpleNamespace(complete=spy)
-    run_agent(prov2, "s", "t", [], max_steps=1)
+    captured = {}
+    run_agent(SimpleNamespace(complete=spy), "s", "t", [], max_steps=1)
     assert all("provider_items" not in m for m in captured["messages"])
 
 
