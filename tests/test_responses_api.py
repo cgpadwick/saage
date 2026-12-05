@@ -81,12 +81,14 @@ def test_api_rejected_on_anthropic():
 
 @pytest.mark.parametrize("t", ["openai", "openrouter", "nvidia", "local"])
 def test_api_passed_through_make_provider(t):
-    p = make_provider({"type": t, "model": "m", "api": "responses"})
+    p = make_provider({"type": t, "model": "m", "api": "responses"},
+                      require_key=False)
     assert p.api == "responses"
 
 
 def test_make_provider_defaults_to_chat():
-    assert make_provider({"type": "openai", "model": "m"}).api == "chat"
+    p = make_provider({"type": "openai", "model": "m"}, require_key=False)
+    assert p.api == "chat"
 
 
 # --------------------------------------------------------------------------- #
@@ -268,9 +270,9 @@ def test_cli_api_reaches_make_provider(tmp_path, monkeypatch):
     seen = {}
     real = make_provider
 
-    def spy(spec):
+    def spy(spec, **kw):
         seen.update(spec)
-        return real(spec)
+        return real(spec, **kw)
 
     monkeypatch.setattr("saage.hydrate.make_provider", spy)
     monkeypatch.setenv("OPENAI_API_KEY", "dummy")

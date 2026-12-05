@@ -78,6 +78,11 @@ def make_provider(spec: dict, require_key: bool = True):
                 "server's start_hosted_run")
         return HostProvider(mailbox, timeout=spec.get("timeout", DEFAULT_TIMEOUT))
     model = spec["model"]
+    if t == "anthropic" and spec.get("api"):
+        # spec error — reject before credentials resolution
+        raise ValueError(
+            "provider.api is only valid on OpenAI-compatible provider types "
+            "(openai|openrouter|nvidia|local), not 'anthropic'")
     if require_key and t != "local":
         key_env = spec.get("api_key_env") or PROVIDER_ENV.get(t)
         if key_env and not os.environ.get(key_env):
@@ -96,10 +101,6 @@ def make_provider(spec: dict, require_key: bool = True):
     # _sdk_client_kwargs for the retry interaction.
     rt = spec.get("request_timeout")
     if t == "anthropic":
-        if spec.get("api"):
-            raise ValueError(
-                "provider.api is only valid on OpenAI-compatible provider types "
-                "(openai|openrouter|nvidia|local), not 'anthropic'")
         if spec.get("max_tokens"):
             return AnthropicProvider(model, max_tokens=int(spec["max_tokens"]),
                                      retry_policy=rp, request_timeout=rt)
