@@ -54,6 +54,10 @@ def make_provider(spec: dict, require_key: bool = True):
     raise it for slow local servers whose long thinking turns outlive the
     SDK default (600s), e.g. `{ type: local, ..., request_timeout: 3600 }`.
 
+    For anthropic, an optional `max_tokens:` key caps response length
+    (default 16384). For the OpenAI-compatible types, an optional `api:` key
+    selects the wire API: `chat` (default) or `responses`.
+
     With `require_key` (the default), a provider whose API-key env var is
     unset fails here with a message naming the var, instead of a 401 deep in
     the first model call. Pass require_key=False when the provider will never
@@ -74,6 +78,11 @@ def make_provider(spec: dict, require_key: bool = True):
                 "server's start_hosted_run")
         return HostProvider(mailbox, timeout=spec.get("timeout", DEFAULT_TIMEOUT))
     model = spec["model"]
+    if t == "anthropic" and spec.get("api"):
+        # spec error — reject before credentials resolution
+        raise ValueError(
+            "provider.api is only valid on OpenAI-compatible provider types "
+            "(openai|openrouter|nvidia|local), not 'anthropic'")
     if require_key and t != "local":
         key_env = spec.get("api_key_env") or PROVIDER_ENV.get(t)
         if key_env and not os.environ.get(key_env):
@@ -92,27 +101,32 @@ def make_provider(spec: dict, require_key: bool = True):
     # _sdk_client_kwargs for the retry interaction.
     rt = spec.get("request_timeout")
     if t == "anthropic":
+        if spec.get("max_tokens"):
+            return AnthropicProvider(model, max_tokens=int(spec["max_tokens"]),
+                                     retry_policy=rp, request_timeout=rt)
         return AnthropicProvider(model, retry_policy=rp, request_timeout=rt)
+    api = spec.get("api", "chat")
     if t == "openai":
-        return OpenAIProvider(model, retry_policy=rp, request_timeout=rt)
+        return OpenAIProvider(model, api=api, retry_policy=rp,
+                              request_timeout=rt)
     if t == "openrouter":
         return OpenAIProvider(model, base_url="https://openrouter.ai/api/v1",
-                              api_key_env="OPENROUTER_API_KEY", retry_policy=rp,
-                              request_timeout=rt)
+                              api_key_env="OPENROUTER_API_KEY", api=api,
+                              retry_policy=rp, request_timeout=rt)
     if t == "nvidia":
         # NVIDIA's hosted models (build.nvidia.com) speak the OpenAI wire format
         # over integrate.api.nvidia.com; base_url/api_key_env stay overridable.
         return OpenAIProvider(
             model,
             base_url=spec.get("base_url", "https://integrate.api.nvidia.com/v1"),
-            api_key_env=spec.get("api_key_env", "NVIDIA_API_KEY"), retry_policy=rp,
-            request_timeout=rt)
+            api_key_env=spec.get("api_key_env", "NVIDIA_API_KEY"), api=api,
+            retry_policy=rp, request_timeout=rt)
     if t == "local":
         return OpenAIProvider(
             model,
             base_url=spec.get("base_url", "http://localhost:11434/v1"),
-            api_key_env=spec.get("api_key_env", "LOCAL_API_KEY"), retry_policy=rp,
-            request_timeout=rt)
+            api_key_env=spec.get("api_key_env", "LOCAL_API_KEY"), api=api,
+            retry_policy=rp, request_timeout=rt)
     raise ValueError(f"unknown provider type: {t!r}")
 
 
@@ -253,9 +267,16 @@ def build_flow(flow_yaml, provider=None, provider_overrides: dict | None = None,
         if not pspec:
             from .settings import default_provider
             pspec = default_provider() or {}
-        for k, v in (provider_overrides or {}).items():
-            if v is not None:
-                pspec[k] = v
+        prev_type = pspec.get("type")
+        overrides = {k: v for k, v in (provider_overrides or {}).items()
+                     if v is not None}
+        pspec.update(overrides)
+        # a provider-type switch must not inherit keys meant for the old
+        # type: {type: local, api: responses} + --provider anthropic would
+        # keep `api` and get rejected by make_provider. An `api` supplied
+        # BY the override (or the same type kept) is left to make_provider.
+        if "api" not in overrides and pspec.get("type") != prev_type:
+            pspec.pop("api", None)
         needs_llm = _needs_llm(spec["workflow"])
         if not pspec.get("type") or (not pspec.get("model")
                                      and pspec["type"] != "host"):

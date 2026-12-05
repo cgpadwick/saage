@@ -7,7 +7,7 @@ import stat
 import pytest
 
 from saage.hydrate import build_flow, make_provider
-from saage.llm import ProviderKeyError
+from saage.llm import AnthropicProvider, OpenAIProvider, ProviderKeyError
 from saage.settings import (config_path, default_provider, save_default_provider,
                             save_key, stored_key)
 
@@ -128,6 +128,46 @@ def test_cli_override_wins_over_defaults(tmp_path):
     flow = _agent_flow(tmp_path)
     _, _ = build_flow(flow, workspace=str(tmp_path / "ws"),
                       provider_overrides={"type": "local", "model": "cli-model"})
+
+
+# ------------------------------------------------------------------------- #
+# provider-type switches don't inherit `api` from the previous spec
+# ------------------------------------------------------------------------- #
+
+def test_type_switch_drops_inherited_api(tmp_path, monkeypatch):
+    """Flow pins {type: local, api: responses}; --provider anthropic must NOT
+    keep the api (it would get rejected even though the user didn't ask for
+    it on anthropic)."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    flow = _agent_flow(
+        tmp_path, "provider: { type: local, model: m, api: responses }\n")
+    top, _ = build_flow(flow, workspace=str(tmp_path / "ws"),
+                        provider_overrides={"type": "anthropic",
+                                            "model": "claude-x"})
+    assert isinstance(top.start_node.provider, AnthropicProvider)
+
+
+def test_explicit_api_on_anthropic_override_still_rejected(tmp_path,
+                                                           monkeypatch):
+    """--provider anthropic --api responses is a real user error: rejected."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    flow = _agent_flow(
+        tmp_path, "provider: { type: local, model: m, api: responses }\n")
+    with pytest.raises(ValueError, match="api"):
+        build_flow(flow, workspace=str(tmp_path / "ws"),
+                   provider_overrides={"type": "anthropic", "model": "x",
+                                       "api": "responses"})
+
+
+def test_same_type_override_keeps_flow_api(tmp_path, monkeypatch):
+    """--model on the SAME provider type keeps the pinned api."""
+    monkeypatch.setenv("LOCAL_API_KEY", "k")
+    flow = _agent_flow(
+        tmp_path, "provider: { type: local, model: m, api: responses }\n")
+    top, _ = build_flow(flow, workspace=str(tmp_path / "ws"),
+                        provider_overrides={"type": "local", "model": "m2"})
+    assert isinstance(top.start_node.provider, OpenAIProvider)
+    assert top.start_node.provider.api == "responses"
 
 
 def test_command_only_flow_needs_no_provider_at_all(tmp_path):
