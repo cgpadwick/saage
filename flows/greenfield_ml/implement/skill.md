@@ -46,6 +46,9 @@ Files at the workspace root, following this contract exactly:
   `{"metric_name": "accuracy", "value": 0.9123, "split": "<split>"}`. The `value`
   is the AUTHORITATIVE score the harness reads — it MUST be the real accuracy on
   the chosen split as a fraction in [0, 1] (e.g. 0.9123, never 91.23).
+- `train.py` and `evaluate.py` MUST run their work under `if __name__ == "__main__":`.
+  The workspace defaults multiprocessing to forkserver (so DataLoader workers
+  cannot deadlock), and forkserver re-imports the main module in each worker.
 - `tests/test_smoke.py` — imports `model.py` and runs `train.py --help` /
   `evaluate.py --help` via subprocess (asserts exit 0). It must NOT run real training.
 

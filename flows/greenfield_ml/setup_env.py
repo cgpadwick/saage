@@ -97,6 +97,43 @@ def install_gpu_stack(venv: Path, pip: Path, stack: str, extras: str, cache: Pat
         cwd=str(stack_dir), env=env)
 
 
+# Installed into the workspace venv so EVERY interpreter it starts defaults
+# multiprocessing to forkserver. With the default fork, DataLoader workers forked
+# from a parent whose torch/OpenMP thread pool is already running can deadlock as
+# soon as a transform runs a torch op (seen with ElasticTransform: workers stuck
+# in gaussian_blur, run hung at 0% CPU). The agent writes train.py, so the fix
+# lives in the environment, not in its code. A .pth line imports the module at
+# startup (no sitecustomize.py to clobber); opt out with
+# SAAGE_NO_FORKSERVER_DEFAULT=1. POSIX only: Windows already uses spawn.
+MP_DEFAULT_MODULE = "saage_mp_default"
+MP_DEFAULT_SOURCE = (
+    "import multiprocessing\n"
+    "try:\n"
+    "    multiprocessing.set_start_method('forkserver')\n"
+    "except (RuntimeError, ValueError):\n"
+    "    pass\n"
+)
+
+
+def install_forkserver_default(py: Path) -> Path | None:
+    """Write the forkserver default into the venv's site-packages; idempotent.
+
+    Returns the module path written, or None when skipped (Windows, opt-out, or
+    an interpreter that can't report its site-packages)."""
+    if os.name == "nt" or os.environ.get("SAAGE_NO_FORKSERVER_DEFAULT"):
+        return None
+    r = subprocess.run([str(py), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+                       capture_output=True, text=True)
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    site = Path(r.stdout.strip())
+    site.mkdir(parents=True, exist_ok=True)
+    module = site / f"{MP_DEFAULT_MODULE}.py"
+    module.write_text(MP_DEFAULT_SOURCE)
+    (site / f"{MP_DEFAULT_MODULE}.pth").write_text(f"import {MP_DEFAULT_MODULE}\n")
+    return module
+
+
 def install_cpu_fallback(pip: Path):
     run([str(pip), "install", "--quiet", "torch", "torchvision",
          "--index-url", CPU_TORCH_INDEX])
@@ -122,6 +159,8 @@ def main():
     py = venv_bin(venv, "python")
 
     if torch_ok(py):
+        if install_forkserver_default(py):
+            print("multiprocessing default: forkserver")
         print("setup ok (cached):", torch_report(py))
         return
 
@@ -140,6 +179,8 @@ def main():
         print("no GPU -> CPU fallback (torch cpu wheels + toolkit)")
         install_cpu_fallback(pip)
 
+    if install_forkserver_default(py):
+        print("multiprocessing default: forkserver")
     print("setup ok:", torch_report(py))
 
 
