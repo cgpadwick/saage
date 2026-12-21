@@ -28,3 +28,12 @@ def test_flow_hydrates(flow_dir, tmp_path):
     # provider=object() skips real provider construction; tmp workspace avoids
     # touching the flow dir.
     build_flow(flow_dir / "flow.yaml", provider=object(), workspace=str(tmp_path))
+
+
+def test_greenfield_propose_names_the_selection_metric_as_validation():
+    # best_score is VALIDATION accuracy (the hill-climb selection metric); the
+    # held-out TEST split is read once at the end. Calling it "test accuracy" in
+    # the proposer's prompt invites test-set reasoning the flow is built to avoid.
+    skill = (ROOT / "flows" / "greenfield_ml" / "propose" / "skill.md").read_text()
+    assert "test accuracy" not in skill.lower()
+    assert "VALIDATION accuracy: {{ best_score }}" in skill

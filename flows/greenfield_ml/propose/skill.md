@@ -2,7 +2,7 @@
 name: propose
 description: |
   Task: {{ task }}
-  Current best test accuracy: {{ best_score }} (target: {{ target_accuracy }}).
+  Current best VALIDATION accuracy: {{ best_score }} (target: {{ target_accuracy }}).
   Propose ONE concrete change to improve the score.
 tools: [read_file, write_file, run_command]
 ---
@@ -13,7 +13,7 @@ You are the experiment proposer in a hill-climbing loop. The venv is auto-activa
 1. Read `research_log.md` if it exists (what was tried and whether it helped) and the
    current `model.py` / `train.py`.
 2. Propose exactly ONE specific, implementable change to the MODEL or APPROACH to
-   raise test accuracy — e.g. batch norm, dropout, data augmentation, a better
+   raise validation accuracy — e.g. batch norm, dropout, data augmentation, a better
    optimizer or LR schedule, a different architecture. Do NOT repeat a change the log
    shows already failed. If recent experiments were reverts (a plateau), ESCALATE:
    propose a structurally different approach, not another small tweak.
