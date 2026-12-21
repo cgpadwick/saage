@@ -26,6 +26,10 @@ shared:
   ml_stack: pytorch-cu121      # ml-frameworks stack (GPU); CPU box auto-falls-back
   train_epochs: 8              # FIXED training budget — held constant across every
                                # experiment so hill-climb scores are comparable
+  lock_evaluator: false        # true: evaluate.py is frozen after the baseline; an
+                               # experiment that changes it is refused (reverted), so
+                               # every kept score comes from the same evaluator
+  evaluator_sha: ""            # SHA-256 of the baseline's evaluate.py (set by lock_eval)
 
 workflow:
   # ---- environment: ml-frameworks stack on GPU, CPU fallback otherwise ----
@@ -55,6 +59,11 @@ workflow:
     run: 'python evaluate.py --split val && {{ python }} "{{ flow_dir }}/read_score.py"'
     set: { best_score: "SCORE=([0-9]*\\.?[0-9]+)" }
   - { id: baseline_commit, type: agent, skill: baseline_commit, max_steps: 10 }
+  # remember the baseline's evaluator; keep_or_revert enforces it when lock_evaluator
+  - id: lock_eval
+    type: command
+    run: '{{ python }} "{{ flow_dir }}/evaluator_sha.py"'
+    set: { evaluator_sha: "EVALUATOR_SHA=([0-9a-f]{64})" }
 
   # ---- hill-climb until the target is met or the iteration budget is spent ----
   # A revert is normal in a hill-climb (most experiments fail before one lands), so
@@ -105,7 +114,7 @@ workflow:
         set: { candidate_score: "SCORE=([0-9]*\\.?[0-9]+)" }
       - id: keep_or_revert
         type: command
-        run: '{{ python }} "{{ flow_dir }}/keep_or_revert.py" --candidate "{{ candidate_score }}" --best "{{ best_score }}" --failures "{{ consecutive_failures }}" --lower-is-better "{{ lower_is_better }}"'
+        run: '{{ python }} "{{ flow_dir }}/keep_or_revert.py" --candidate "{{ candidate_score }}" --best "{{ best_score }}" --failures "{{ consecutive_failures }}" --lower-is-better "{{ lower_is_better }}" --lock-evaluator "{{ lock_evaluator }}" --evaluator-sha "{{ evaluator_sha }}"'
         set:
           best_score: "BEST_SCORE=([0-9]*\\.?[0-9]+)"
           consecutive_failures: "FAILURES=([0-9]+)"

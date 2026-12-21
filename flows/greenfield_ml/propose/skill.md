@@ -20,7 +20,9 @@ You are the experiment proposer in a hill-climbing loop. The venv is auto-activa
 3. The training budget is FIXED by the harness (epochs, dataset size, train/val split
    are constant for fair comparison) — do NOT propose changing epochs, subsampling,
    or the amount of data. Improve the model/approach within the fixed budget.
-4. If a critic's feedback on your previous proposal is shown in the task, ADDRESS it.
+{% if lock_evaluator %}   The evaluator (`evaluate.py`) is LOCKED: propose changes to the model or training
+   only, never to how the score is computed (e.g. no test-time augmentation).
+{% endif %}4. If a critic's feedback on your previous proposal is shown in the task, ADDRESS it.
 5. Do NOT write model/training code. Write your proposal — `HYPOTHESIS`, the exact
    `CHANGE` (file + what to modify), and `RATIONALE` — to `proposals/latest.md`
    (create the `proposals/` directory if needed), AND give the same proposal as your
