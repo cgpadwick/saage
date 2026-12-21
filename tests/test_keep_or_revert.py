@@ -200,3 +200,69 @@ def test_parent_step_points_to_last_kept(repo):
     assert [r["step"] for r in rows] == [1, 2, 3]
     assert rows[1]["parent_step"] == 1                   # revert branched off the kept step 1
     assert rows[2]["parent_step"] == 1                   # step 2 reverted, so parent is still step 1
+
+
+# ---- lock_evaluator: a candidate scored by a changed evaluate.py is refused ----
+
+def _sha(path):
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def repo_with_eval(repo):
+    (repo / "evaluate.py").write_text("print('Accuracy (val): 0.9')\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "baseline evaluator")
+    return repo
+
+
+def _run_locked(repo, candidate, best, lock, sha):
+    r = subprocess.run(
+        [sys.executable, str(SCRIPT), "--candidate", str(candidate), "--best", str(best),
+         "--failures", "0", "--lower-is-better", "false",
+         "--lock-evaluator", lock, "--evaluator-sha", sha],
+        cwd=repo, capture_output=True, text=True, check=True)
+    return dict(tok.split("=", 1) for tok in r.stdout.split() if "=" in tok)
+
+
+def _last_row(repo):
+    import json
+    return json.loads((repo / "experiments.jsonl").read_text().splitlines()[-1])
+
+
+def test_locked_evaluator_changed_is_refused_even_when_improved(repo_with_eval):
+    sha = _sha(repo_with_eval / "evaluate.py")
+    (repo_with_eval / "model.py").write_text("v = 2\n")
+    (repo_with_eval / "evaluate.py").write_text("print('Accuracy (val): 0.99')  # TTA\n")
+    out = _run_locked(repo_with_eval, 0.99, 0.9, "True", sha)
+    assert out["RESULT"] == "revert" and out["BEST_SCORE"] == "0.9"
+    assert out["EVALUATOR_CHANGED"] == "1"
+    # the revert restored the baseline evaluator and model
+    assert _sha(repo_with_eval / "evaluate.py") == sha
+    assert (repo_with_eval / "model.py").read_text() == "v = 1\n"
+    row = _last_row(repo_with_eval)
+    assert row["evaluator_changed"] is True and row["kept"] is False
+    assert "REFUSED: evaluate.py was changed" in (repo_with_eval / "research_log.md").read_text()
+
+
+def test_locked_evaluator_unchanged_keeps_as_before(repo_with_eval):
+    sha = _sha(repo_with_eval / "evaluate.py")
+    (repo_with_eval / "model.py").write_text("v = 2\n")
+    out = _run_locked(repo_with_eval, 0.95, 0.9, "True", sha)
+    assert out["RESULT"] == "keep" and "EVALUATOR_CHANGED" not in out
+    assert _last_row(repo_with_eval)["evaluator_changed"] is False
+
+
+def test_unlocked_evaluator_change_keeps_legacy_behaviour(repo_with_eval):
+    sha = _sha(repo_with_eval / "evaluate.py")
+    (repo_with_eval / "evaluate.py").write_text("print('changed')\n")
+    out = _run_locked(repo_with_eval, 0.95, 0.9, "False", sha)
+    assert out["RESULT"] == "keep"
+
+
+def test_lock_without_a_recorded_sha_does_not_refuse(repo_with_eval):
+    # evaluator_sha stays "" if the baseline had no evaluate.py: nothing to enforce
+    (repo_with_eval / "evaluate.py").write_text("print('changed')\n")
+    out = _run_locked(repo_with_eval, 0.95, 0.9, "True", "")
+    assert out["RESULT"] == "keep"

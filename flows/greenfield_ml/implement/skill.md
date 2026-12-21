@@ -46,7 +46,9 @@ Files at the workspace root, following this contract exactly:
   `{"metric_name": "accuracy", "value": 0.9123, "split": "<split>"}`. The `value`
   is the AUTHORITATIVE score the harness reads — it MUST be the real accuracy on
   the chosen split as a fraction in [0, 1] (e.g. 0.9123, never 91.23).
-- `tests/test_smoke.py` — imports `model.py` and runs `train.py --help` /
+{% if lock_evaluator %}- `evaluate.py` is LOCKED after the baseline: never modify it in a hill-climb
+  experiment. An experiment that changes it is refused and reverted, whatever it scores.
+{% endif %}- `tests/test_smoke.py` — imports `model.py` and runs `train.py --help` /
   `evaluate.py --help` via subprocess (asserts exit 0). It must NOT run real training.
 
 When the code is written and imports cleanly (`python -c "import model"` and the

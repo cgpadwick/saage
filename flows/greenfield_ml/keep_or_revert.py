@@ -69,6 +69,11 @@ def main() -> None:
     ap.add_argument("--best", type=float, required=True)
     ap.add_argument("--failures", type=int, default=0)
     ap.add_argument("--lower-is-better", default="false")
+    # lock_evaluator: the SHA-256 of evaluate.py recorded after the baseline. When
+    # locking is on and evaluate.py no longer matches, the candidate's score came
+    # from a different evaluator, so it is refused (reverted) whatever it says.
+    ap.add_argument("--lock-evaluator", default="false")
+    ap.add_argument("--evaluator-sha", default="")
     args = ap.parse_args()
 
     cand, best, fails = args.candidate, args.best, args.failures
@@ -77,6 +82,11 @@ def main() -> None:
     # experiment that merely reproduces the current best is reverted and the
     # plateau counter advances rather than churning an equal-score commit.
     improved = (cand < best) if lower_is_better else (cand > best)
+    evaluator_changed = (str(args.lock_evaluator).lower() == "true"
+                         and bool(args.evaluator_sha)
+                         and _evaluator_sha() != args.evaluator_sha)
+    if evaluator_changed:
+        improved = False
 
     # capture the implement footprint, the proposal, and its one-paragraph
     # summary BEFORE we commit or revert — a revert's `git clean` wipes the
@@ -107,9 +117,17 @@ def main() -> None:
     #  - experiments.jsonl: the human record / report.html — full proposal text,
     #    summary, files, commit. Not read by the proposer, so size is fine.
     _record_experiment(cand, best, improved, commit_sha, files_changed,
-                       proposal, summary)
+                       proposal, summary, evaluator_changed)
 
-    print(f"RESULT={status} BEST_SCORE={best} FAILURES={fails}")
+    print(f"RESULT={status} BEST_SCORE={best} FAILURES={fails}"
+          + (" EVALUATOR_CHANGED=1" if evaluator_changed else ""))
+
+
+def _evaluator_sha() -> str | None:
+    """SHA-256 of evaluate.py as it stands now (None if it was deleted)."""
+    import hashlib
+    return (hashlib.sha256(open("evaluate.py", "rb").read()).hexdigest()
+            if os.path.exists("evaluate.py") else None)
 
 
 def _read_proposal() -> str:
@@ -125,7 +143,7 @@ def _read_summary() -> str:
 
 def _append_research_log(step: int, candidate: float, best: float, kept: bool,
                          commit_sha: str | None, files_changed: list[str],
-                         summary: str) -> None:
+                         summary: str, evaluator_changed: bool = False) -> None:
     """Append the terse entry the next propose/critic agent reads: a one-paragraph
     change summary + the files actually changed + the outcome. The summary (not
     the full proposal) keeps this log small enough to re-read every iteration."""
@@ -139,6 +157,9 @@ def _append_research_log(step: int, candidate: float, best: float, kept: bool,
             f"(candidate={_fmt(candidate)}, best={_fmt(best)})\n"
             f"- changed: {files}\n"
             + (f"- commit: {sha}\n" if sha else "")
+            + ("- REFUSED: evaluate.py was changed, and the evaluator is locked "
+               "after the baseline; the score is not comparable\n"
+               if evaluator_changed else "")
             + f"\n{body}\n"
         )
 
@@ -150,7 +171,8 @@ def _fmt(x: float) -> str:
 
 def _record_experiment(candidate: float, best: float, kept: bool,
                        commit_sha: str | None, files_changed: list[str],
-                       proposal: str, summary: str) -> None:
+                       proposal: str, summary: str,
+                       evaluator_changed: bool = False) -> None:
     rows = []
     if os.path.exists("experiments.jsonl"):
         with open("experiments.jsonl") as f:
@@ -160,7 +182,7 @@ def _record_experiment(candidate: float, best: float, kept: bool,
     # off), so the report can render the experiment tree. 0 = the baseline.
     parent_step = next((r["step"] for r in reversed(rows) if r.get("kept")), 0)
     _append_research_log(step, candidate, best, kept, commit_sha,
-                         files_changed, summary)
+                         files_changed, summary, evaluator_changed)
     with open("experiments.jsonl", "a") as f:
         f.write(json.dumps({
             "step": step,
@@ -172,6 +194,7 @@ def _record_experiment(candidate: float, best: float, kept: bool,
             "kept": kept,
             "commit_sha": commit_sha,
             "files_changed": files_changed,
+            "evaluator_changed": evaluator_changed,
             "summary": summary,
             "proposal": proposal,
         }) + "\n")
