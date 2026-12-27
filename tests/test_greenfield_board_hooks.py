@@ -37,7 +37,7 @@ def test_hooks_are_off_by_default():
 def test_hook_steps_sit_where_they_should():
     top, body = _steps()
     top_ids, body_ids = [s["id"] for s in top], [s["id"] for s in body]
-    assert top_ids.index("after_baseline") == top_ids.index("baseline_commit") + 1
+    assert top_ids.index("baseline_commit") < top_ids.index("after_baseline") < top_ids.index("hillclimb")
     assert body_ids[0] == "before_propose"
     assert body_ids[-1] == "after_experiment"
     assert body_ids.index("after_experiment") == body_ids.index("keep_or_revert") + 1
